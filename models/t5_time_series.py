@@ -3,7 +3,7 @@ from torch import nn
 from transformers import T5ForConditionalGeneration, T5Config
 
 class T5ForTimeSeries(T5ForConditionalGeneration):
-    def __init__(self, config: T5Config, ts_input_dim=1024):
+    def __init__(self, config: T5Config, ts_input_dim=28):
         super().__init__(config)
         self.ts_projection = nn.Linear(ts_input_dim, config.d_model)
         

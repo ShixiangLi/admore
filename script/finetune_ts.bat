@@ -1,3 +1,4 @@
+
 @echo off
 setlocal enabledelayedexpansion
 
@@ -16,16 +17,17 @@ if not exist "%output_model%" (
 REM 运行训练（使用 finetune_ts.py）
 python ../finetune_ts.py ^
     --model_name_or_path t5-base ^
-    --tasks cwru ^
+    --tasks cwru xjtu-sy psm ^
     --max_length 128 ^
     --use_lora True ^
     --lora_rank 8 ^
     --lora_alpha 32 ^
+    --num_lora_experts 8 ^
     --target_modules q k v o wi wo ^
     --output_dir "%output_model%" ^
     --eval_strategy steps ^
-    --eval_steps 1000 ^
-    --save_steps 1000 ^
+    --eval_steps 2000 ^
+    --save_steps 2000 ^
     --save_total_limit 10000 ^
     --epochs 5 ^
     --num_train_epochs 10 ^
@@ -40,7 +42,7 @@ python ../finetune_ts.py ^
     --load_best_model_at_end True ^
     --dataloader_num_workers 0 ^
     --seed 2023 ^
-    --ts_input_dim 13 ^
+    --ts_input_dim 28 ^
     --save_safetensors False ^
     > "%output_model%\train.log" 2>&1
 
