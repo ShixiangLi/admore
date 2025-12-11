@@ -278,6 +278,19 @@ class LoraConfig(PeftConfig):
         },
     )
 
+    use_tr: bool = field(
+        default=False,
+        metadata={"help": "Whether to use Tensor Ring LoRA"}
+    )
+    tr_rank: int = field(
+        default=8,
+        metadata={"help": "Tensor Ring bond dimension rank"}
+    )
+    tr_num_cores: int = field(
+        default=3,
+        metadata={"help": "Number of Tensor Ring cores"}
+    )
+
     def __post_init__(self):
         self.peft_type = PeftType.LORA
         self.target_modules = (

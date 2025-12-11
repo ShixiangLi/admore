@@ -38,6 +38,9 @@ class MyArguments:
     use_share_module: bool = field(default=False)
     ts_input_dim: int = field(default=1024)
     num_lora_experts: int = field(default=8, metadata={"help": "Number of LoRA experts"})
+    use_tr: bool = field(default=False, metadata={"help": "Whether to use Tensor Ring LoRA"})
+    tr_rank: int = field(default=8, metadata={"help": "Tensor Ring bond dimension rank"})
+    tr_num_cores: int = field(default=3, metadata={"help": "Number of Tensor Ring cores"})
 
 parser = HfArgumentParser((TrainingArguments, MyArguments))
 training_args, data_args = parser.parse_args_into_dataclasses()
@@ -77,6 +80,10 @@ if data_args.use_lora:
         lora_alpha=data_args.lora_alpha,
         target_modules=data_args.target_modules,
         num_lora_experts=data_args.num_lora_experts,
+
+        use_tr=data_args.use_tr,
+        tr_rank=data_args.tr_rank,
+        tr_num_cores=data_args.tr_num_cores,
         # 即论文图中右边两个模块输出的dropout
         lora_dropout=0.1,
         bias="none",

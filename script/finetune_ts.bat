@@ -23,11 +23,14 @@ python ../finetune_ts.py ^
     --lora_rank 8 ^
     --lora_alpha 32 ^
     --num_lora_experts 8 ^
+    --use_tr True ^
+    --tr_rank 4 ^
+    --tr_num_cores 4 ^
     --target_modules q k v o wi wo ^
     --output_dir "%output_model%" ^
     --eval_strategy steps ^
     --eval_steps 2000 ^
-    --save_steps 2000 ^
+    --save_steps 4000 ^
     --save_total_limit 10000 ^
     --epochs 5 ^
     --num_train_epochs 10 ^
