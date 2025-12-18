@@ -17,6 +17,7 @@ import datetime
 try:
     import matplotlib.pyplot as plt
     import seaborn as sns
+    plt.switch_backend('Agg')
     from sklearn.metrics import confusion_matrix
 except ImportError:
     print("Visualization libraries (matplotlib, seaborn, sklearn) not found. Visualization will be skipped.")

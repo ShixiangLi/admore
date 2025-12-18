@@ -20,16 +20,16 @@ python ../finetune_ts.py ^
     --tasks cwru xjtu-sy psm ^
     --max_length 128 ^
     --use_lora True ^
-    --lora_rank 8 ^
+    --lora_rank 9 ^
     --lora_alpha 32 ^
-    --num_lora_experts 8 ^
+    --num_lora_experts 9 ^
     --use_tr True ^
     --tr_rank 4 ^
     --tr_num_cores 4 ^
     --target_modules q k v o wi wo ^
     --output_dir "%output_model%" ^
     --eval_strategy steps ^
-    --eval_steps 2000 ^
+    --eval_steps 20 ^
     --save_steps 4000 ^
     --save_total_limit 10000 ^
     --epochs 5 ^

@@ -22,7 +22,11 @@ class AbstractTaskDataset(abc.ABC):
     split_to_data_split: Mapping[str, str] = \
         {"train": "train", "validation": "validation", "test": "test"}
 
-    def __init__(self, seed=42):
+    def __init__(self, seed=2023):
+        # Call the parent constructor if there was one, though abc.ABC doesn't have one.
+        # This line is kept as per instruction, assuming it's for future-proofing or a conceptual base class.
+        # super().__init__(seed=seed) # abc.ABC has no __init__
+        self.seed = seed
         self.seed = seed
             
     def load_dataset(self, split: int):
@@ -131,7 +135,6 @@ class RTETaskDataset(AbstractTaskDataset):
 class CWRUTaskDataset(AbstractTaskDataset):
     root_path = 'F:/workspace/py/llm/MoRE-main/data/cwru'
     name = "cwru"
-    # Assuming labels are 0-3 for different fault types
     label_list = [str(i) for i in range(4)] 
     target_map = {str(i): str(i) for i in range(4)}
     split_to_data_split = {"train": "train",
@@ -141,10 +144,10 @@ class CWRUTaskDataset(AbstractTaskDataset):
     def load_dataset(self, split: int):
         # split is 'train' or 'test' based on split_to_data_split
         if split == 'train':
-            X = np.load(os.path.join(self.root_path, 'X_train.npy'))
+            X = np.load(os.path.join(self.root_path, 'x_train.npy'))
             y = np.load(os.path.join(self.root_path, 'y_train.npy'))
         else:
-            X = np.load(os.path.join(self.root_path, 'X_test.npy'))
+            X = np.load(os.path.join(self.root_path, 'x_test.npy'))
             y = np.load(os.path.join(self.root_path, 'y_test.npy'))
         
         # Create a list of dicts
@@ -160,6 +163,68 @@ class CWRUTaskDataset(AbstractTaskDataset):
         dataset = datasets.Dataset.from_list(data)
         return dataset
 
+class XJTUSYTaskDataset(AbstractTaskDataset):
+    root_path = 'F:/workspace/py/llm/MoRE-main/data/xjtu-sy'
+    name = "xjtu-sy"
+    # Regression task, labels are continuous values 0-1
+    # We don't strictly need a label_list for regression in the same way, 
+    # but the tokenizer needs to know what tokens to expect if we were doing classification.
+    # For T5 regression, we generate text representing the number.
+    label_list = None 
+    target_map = None
+    split_to_data_split = {"train": "train",
+                           "validation": "test",
+                           "test": "test"}
+
+    def load_dataset(self, split: int):
+        if split == 'train':
+            X = np.load(os.path.join(self.root_path, 'x_train.npy'))
+            y = np.load(os.path.join(self.root_path, 'y_train.npy'))
+        else:
+            X = np.load(os.path.join(self.root_path, 'x_test.npy'))
+            y = np.load(os.path.join(self.root_path, 'y_test.npy'))
+        
+        data = []
+        for i in range(len(X)):
+            # Format label as string with limited precision to be tokenizable
+            label_str = "{:.4f}".format(y[i])
+            data.append({
+                'time_series_input': X[i],
+                'label': label_str,
+                'prompt': "Predict the remaining useful life based on the vibration signal: "
+            })
+            
+        dataset = datasets.Dataset.from_list(data)
+        return dataset
+
+class PSMTaskDataset(AbstractTaskDataset):
+    root_path = 'F:/workspace/py/llm/MoRE-main/data/psm'
+    name = "psm"
+    label_list = ["0", "1"]
+    target_map = {'0': '0', '1': '1'}
+    split_to_data_split = {"train": "train",
+                           "validation": "test",
+                           "test": "test"}
+
+    def load_dataset(self, split: int):
+        if split == 'train':
+            X = np.load(os.path.join(self.root_path, 'x_train.npy'))
+            y = np.load(os.path.join(self.root_path, 'y_train.npy'))
+        else:
+            X = np.load(os.path.join(self.root_path, 'x_test.npy'))
+            y = np.load(os.path.join(self.root_path, 'y_test.npy'))
+        
+        data = []
+        for i in range(len(X)):
+            data.append({
+                'time_series_input': X[i],
+                'label': str(int(y[i])),
+                'prompt': "Detect anomaly in the server metrics: "
+            })
+            
+        dataset = datasets.Dataset.from_list(data)
+        return dataset
+
 TASK_MAPPING = OrderedDict([
     ('cola', COLATaskDataset),
     ('sst2', SST2TaskDataset),
@@ -169,7 +234,9 @@ TASK_MAPPING = OrderedDict([
     ('qnli', QNLITaskDataset),
     ('rte', RTETaskDataset),
     ('mrpc', MRPCTaskDataset),
-    ('cwru', CWRUTaskDataset)]
+    ('cwru', CWRUTaskDataset),
+    ('xjtu-sy', XJTUSYTaskDataset),
+    ('psm', PSMTaskDataset)]
 )
 
 
@@ -256,6 +323,8 @@ class TaskCollator:
                       'not_equivalent', 'equivalent', 'not_entailment', 'not_duplicate', 'duplicate', 'negative', 'positive']
         # Add CWRU labels
         word_list += [str(i) for i in range(10)]
+        # Add XJTU-SY labels (range 0-100, formatted as float)
+        word_list += ["{:.4f}".format(i) for i in [0, 100]]
         max_len = 0
         for word in word_list:
             ids = self.tokenizer.encode(word)

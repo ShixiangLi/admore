@@ -185,32 +185,32 @@ class LoraLayer(BaseTunerLayer):
         self.lora_task_embedding[adapter_name] = nn.Embedding(num_embeddings=self.num_experts, embedding_dim=self.in_features)
         
         if self.use_tr:
+            self.lora_tr_in_cores[adapter_name] = nn.ParameterList()
+            self.lora_tr_out_cores[adapter_name] = nn.ParameterList()
+
             # --- Tensor Ring Initialization ---
             # Factorize Input and Output Dimensions
             self.tr_in_factors = auto_factorize_shape(self.in_features, self.tr_num_cores)
             self.tr_out_factors = auto_factorize_shape(self.out_features, self.tr_num_cores)
             
-            # Ensure we have the same number of cores
-            assert len(self.tr_in_factors) == self.tr_num_cores
-            assert len(self.tr_out_factors) == self.tr_num_cores
+            # Paper Init: sigma = (2/FanIn)^(1/d_total) * (1/sqrt(R))
+            d_total = len(self.tr_in_factors) + len(self.tr_out_factors)
+            sigma = (2.0 / self.in_features)**(1.0 / d_total) * (1.0 / math.sqrt(self.tr_rank))
             
-            # Initialize Cores
-            cores = nn.ParameterList()
-            for i in range(self.tr_num_cores):
-                # Shape: (r_{k-1}, i_k, o_k, r_k)
-                # For basic TR, let's assume constant rank r_k = tr_rank
-                # First core: (tr_rank, i_0, o_0, tr_rank)
-                # ...
-                # Verify factorization product matches (approx)
+            # Input Cores: Shape (R, I_k, R)
+            for i in range(len(self.tr_in_factors)):
+                shape = (self.tr_rank, self.tr_in_factors[i], self.tr_rank)
+                # Paper init
+                core = nn.Parameter(torch.randn(shape) * sigma)
+                self.lora_tr_in_cores[adapter_name].append(core)
                 
-                shape = (self.tr_rank, self.tr_in_factors[i], self.tr_out_factors[i], self.tr_rank)
-                # Initialize with some logic (e.g., small random values)
-                # For TR to approximate identity or small transform, we need careful init.
-                # Standard Normal for now scaled by rank
-                core = nn.Parameter(torch.randn(shape) * (1.0 / self.tr_rank)) 
-                cores.append(core)
-                
-            self.lora_tr_cores[adapter_name] = cores
+            # Output Cores: Shape (R, O_k, R)
+            # Initialize to Zeros (Standard LoRA Best Practice)
+            # This ensures the adapter starts as Identity (0 contribution), preventing initial instability.
+            for i in range(len(self.tr_out_factors)):
+                shape = (self.tr_rank, self.tr_out_factors[i], self.tr_rank)
+                core = nn.Parameter(torch.zeros(shape))
+                self.lora_tr_out_cores[adapter_name].append(core)
             # ----------------------------------
         
         nn.init.kaiming_uniform_(self.lora_gate[adapter_name][0].weight, mode='fan_in', nonlinearity='relu')
@@ -444,7 +444,8 @@ class Linear(nn.Module, LoraLayer):
         self.use_tr = kwargs.get("use_tr", False)
         self.tr_rank = kwargs.get("tr_rank", 8)
         self.tr_num_cores = kwargs.get("tr_num_cores", 3)
-        self.lora_tr_cores = nn.ParameterDict({})
+        self.lora_tr_in_cores = nn.ParameterDict({})
+        self.lora_tr_out_cores = nn.ParameterDict({})
         # --------------------------
 
         self.lora_gate = nn.ParameterDict({})
@@ -617,12 +618,12 @@ class Linear(nn.Module, LoraLayer):
 
                 
             for active_adapter in self.active_adapters:
-                if active_adapter not in self.lora_A.keys() and active_adapter not in self.lora_tr_cores:
+                if active_adapter not in self.lora_A.keys() and active_adapter not in self.lora_tr_in_cores:
                     continue
                 dropout = self.lora_dropout[active_adapter]
                 scaling = self.scaling[active_adapter]
 
-                if self.use_tr and active_adapter in self.lora_tr_cores:
+                if self.use_tr and active_adapter in self.lora_tr_in_cores:
                      # 1. Expert Selection / Routing
                     if self.training or not self.init:
                         current_task_id = get_task_id()
@@ -637,115 +638,55 @@ class Linear(nn.Module, LoraLayer):
                     else:
                         expert_ids = self.task_map[get_task_id()]
 
-                    # 2. Dynamic Slicing of Cores
-                    # expert_ids maps to rank index. 0 -> rank 1, ... 7 -> rank 8 (if max 8)
-                    # We map expert_id to bond dimension size.
-                    # Assuming num_experts == tr_rank roughly, or we just use expert_id + 1
-                    # Ensure we don't exceed max rank
-                    
+                    # 2. Dynamic Slicing of Cores for Rank Selection
                     e_id = expert_ids if isinstance(expert_ids, int) else expert_ids.item()
-                    # e_id is 0-indexed. active_rank = e_id + 1
                     active_rank = e_id + 1
                     max_rank = self.tr_rank
                     if active_rank > max_rank:
                         active_rank = max_rank
                         
-                    scaling_factors = torch.linspace(1.0/max_rank, 1.0, steps=max_rank, device=x.device)
-                    active_scaling = scaling_factors[:active_rank]
+                    # 3. Contract Input Cores -> W_in (I, active_rank^2)
+                    in_cores = self.lora_tr_in_cores[active_adapter]
+                    out_cores = self.lora_tr_out_cores[active_adapter]
                     
-                    # 3. Contraction
-                    # Cores: List of (r, i, o, r)
-                    cores = self.lora_tr_cores[active_adapter]
-                    
-                    # Slice and Scale function
-                    def get_sliced_core(idx):
-                        c = cores[idx]
-                        # Shape (r_left, i, o, r_right)
-                        # Slice bonds (dim 0 and 3)
-                        c_sliced = c[:active_rank, :, :, :active_rank]
+                    # Apply Rank Slicing
+                    sliced_in = [c[:active_rank, :, :active_rank] for c in in_cores]
+                    sliced_out = [c[:active_rank, :, :active_rank] for c in out_cores]
                         
-                        # Apply scaling to right bond (dim 3)
-                        # c_sliced shape: (active_rank, i, o, active_rank)
-                        # active_scaling shape: (active_rank)
-                        # We leverage broadcasting: (..., active_rank) * (active_rank)
-                        c_sliced = c_sliced * active_scaling.view(1, 1, 1, -1)
-                        return c_sliced
+                    # Contract Input Ring: Result (I, R_start, R_end)
+                    T_in = sliced_in[0].permute(1, 0, 2) # (I0, R, R)
+                    for i in range(1, len(sliced_in)):
+                        T_in = torch.tensordot(T_in, sliced_in[i], dims=([-1], [0]))
+                        
+                    # Permute to (I_all, R_start, R_end) and flatten
+                    ndim = T_in.ndim
+                    perm = [0] + list(range(2, ndim-1)) + [1, ndim-1]
+                    T_in_ordered = T_in.permute(perm)
+                    W_in = T_in_ordered.reshape(self.in_features, active_rank * active_rank)
+                    
+                    # 4. Input Projection: Z = X @ W_in
+                    Z = dropout(x) @ W_in # (B, ..., R^2)
+                    
+                    # 5. Contract Output Cores -> W_out (O, R_end, R_start)
+                    # Note: We compute Transposed W_out effectively
+                    T_out = sliced_out[0].permute(1, 0, 2) # (O0, R, R)
+                    for i in range(1, len(sliced_out)):
+                        T_out = torch.tensordot(T_out, sliced_out[i], dims=([-1], [0]))
+                        
+                    # Permute to (O_all, R_start, R_end)
+                    ndim_out = T_out.ndim
+                    perm_out = [0] + list(range(2, ndim_out-1)) + [1, ndim_out-1]
+                    T_out_ordered = T_out.permute(perm_out)
+                    W_out_tensor = T_out_ordered.reshape(self.out_features, active_rank, active_rank)
 
-                    # Contract
-                    T = get_sliced_core(0) # (r, i0, o0, r)
+                    # 6. Output Projection: Y = Z @ W_out^T
+                    # Need to align ring indices: Z is (R_s, R_e), W_out is (O, R_e, R_s)
+                    # W_out_tensor is (O, R_s, R_e). Transpose to (O, R_e, R_s) then flatten.
+                    W_out_transposed = W_out_tensor.permute(0, 2, 1) 
+                    W_out_flat = W_out_transposed.reshape(self.out_features, active_rank * active_rank)
                     
-                    for i in range(1, self.tr_num_cores):
-                        NextC = get_sliced_core(i) # (r, ik, ok, r)
-                        # Contract T's last dim with NextC's first dim
-                        # T: (r_start, ..., r_curr)
-                        # NextC: (r_curr, ..., r_next)
-                        # Result: (r_start, ..., ..., r_next)
-                        
-                        # We use simple reshape and matmul for efficiency or einsum
-                        # T shape is complicated. Let's use einsum.
-                        # T indices: 'a...'b' (a=start bond, b=end bond)
-                        # NextC indices: 'b...c' (b=start bond, c=end bond)
-                        # But variable number of i/o dims prevents static string.
-                        # Instead, let's treat T as (r_start, -1, r_curr) and NextC as (r_curr, -1, r_next) -- NO, that mixes i/o
-                        
-                        # Let's use tensordot.
-                        # T: (r, i0, o0, i1, o1..., r)
-                        # NextC: (r, ik, ok, r)
-                        # tensordot along axes ([-1], [0])
-                        T = torch.tensordot(T, NextC, dims=([-1], [0])) 
-                        # Result shape: (r_start, i0, o0..., i_prev, o_prev, i_k, o_k, r_next)
-                        
-                    # 4. Trace and Final Reshape
-                    # T shape: (r, i0, o0, ..., in, on, r)
-                    # Trace over indices 0 and -1 (which correspond to r_start and r_end)
-                    # Since it's a ring, r_start and r_end are the same physical bond.
-                    # Trace: \sum_k T[k, ..., k]
-                    
-                    # Move last dim to front to facilitate diagonal extraction if needed, or just einsum
-                    # Einsum is easiest: 'r...r -> ...'
-                    # Construct string: 'z' + ... + 'z' -> ...
-                    # But shapes are dynamic.
-                    
-                    # Alternative: indices
-                    # dim 0 is r, dim -1 is r.
-                    # size is active_rank.
-                    # T_diag = torch.diagonal(T, dim1=0, dim2=-1) # shape (..., active_rank)
-                    # res = torch.sum(T_diag, dim=-1) # shape (...)
-                    
-                    # indices of T: r, i0, o0, i1, o1, ... , r
-                    # total dims = 2 + 2*d
-                    permute_indices = list(range(len(T.shape)))
-                    dim_r1 = 0
-                    dim_r2 = len(T.shape) - 1
-                    
-                    # Diagonal + Sum
-                    # Note: diagonal moves the diagonal dimension to the end.
-                    # Result shape: (i0, o0, ..., in, on, active_rank)
-                    T_ring = torch.diagonal(T, dim1=dim_r1, dim2=dim_r2)
-                    W_tr_tensor = torch.sum(T_ring, dim=-1) # (i0, o0, ..., in, on)
-                    
-                    # 5. Permute to (i0, i1... in, o0, o1... on)
-                    # Current shape: i0, o0, i1, o1 ...
-                    # Pairs are at (0,1), (2,3), ...
-                    # We want evens then odds.
-                    ndim = len(W_tr_tensor.shape) # 2*d
-                    evens = list(range(0, ndim, 2))
-                    odds = list(range(1, ndim, 2))
-                    target_perm = evens + odds
-                    W_tr_ordered = W_tr_tensor.permute(target_perm)
-                    
-                    # 6. Reshape to (I, O)
-                    W_tr = W_tr_ordered.reshape(self.in_features, self.out_features)
-                    
-                    # 7. Apply to input
-                    # result += (x @ W_tr.T) * scaling NOT needed since we scaled cores?
-                    # Wait, standard LoRA: result += BAx * scaling.
-                    # I applied scaling factors to cores.
-                    # But there is also the global `scaling` (lora_alpha/r).
-                    # Yes, apply that too.
-                    
-                    output = (dropout(x) @ W_tr)
-                    
+                    output = Z @ W_out_flat.t()
+
                     # Contrastive Loss (Auxiliary)
                     if self.training:
                         output = output * approximated_logits[expert_ids]
@@ -761,7 +702,7 @@ class Linear(nn.Module, LoraLayer):
                     if not self.use_dora[active_adapter]:
                         result += output * scaling
                     else:
-                        pass # DoRA not supported effectively with TR yet in this plan
+                        pass 
 
                     continue # Skip standard LoRA logic for this adapter
                 
