@@ -114,13 +114,43 @@ class MyTrainer(Trainer):
                         ignore_keys=ignore_keys_for_eval,
                         metric_key_prefix=f"eval_{eval_dataset_name}",
                     )
+                    
+                    # Print task-specific metrics immediately for clarity
+                    print(f"\n>> Task {index} ({eval_dataset_name}) Metrics:")
+                    for k, v in dataset_metrics.items():
+                        # Filter out verbose timing info for the console block
+                        if not any(x in k for x in ["runtime", "samples_per_second", "steps_per_second", "epoch"]):
+                             print(f"  {k}: {v}")
+                    print("-" * 30 + "\n")
+                    
                     metrics.update(dataset_metrics)
-                print(metrics.keys())
-                metric = [metrics[key] for key in metrics.keys() if "acc" in key or 'mcc' in key or 'pearson' in key]
-                metrics['eval_average_metrics'] = np.mean(metric)
-                losses = [metrics[key] for key in metrics.keys() if "loss" in key]
-                metrics['eval_loss'] = np.mean(losses)
-                print({'eval_average_metrics': metrics['eval_average_metrics'], 'eval_average_loss': metrics['eval_loss']})
+                
+                # Compute and print averages
+                metric_values = [metrics[key] for key in metrics.keys() if any(m in key for m in ["acc", "mcc", "pearson", "f1", "rmse"])]
+                metrics['eval_average_metrics'] = np.mean(metric_values) if metric_values else 0.0
+                
+                loss_values = [metrics[key] for key in metrics.keys() if "loss" in key and "average" not in key]
+                metrics['eval_loss'] = np.mean(loss_values) if loss_values else 0.0
+                
+                print(f">> Average Metrics: {metrics['eval_average_metrics']:.4f}, Average Loss: {metrics['eval_loss']:.4f}")
+
+                # --- Expert Utilization Logging ---
+                total_usage = {}
+                for module in model.modules():
+                    if hasattr(module, "get_expert_usage"):
+                        usage = module.get_expert_usage()
+                        for eid, count in usage.items():
+                            total_usage[eid] = total_usage.get(eid, 0) + count
+                
+                if total_usage:
+                    total_calls = sum(total_usage.values())
+                    print("\n>> Expert Utilization:")
+                    sorted_experts = sorted(total_usage.items())
+                    for eid, count in sorted_experts:
+                        percentage = (count / total_calls) * 100
+                        print(f"  Expert {eid}: {count} calls ({percentage:.1f}%)")
+                    print("-" * 30 + "\n")
+                # ----------------------------------
             else:
                 metrics = self.evaluate(ignore_keys=ignore_keys_for_eval)
             self._report_to_hp_search(trial, self.state.global_step, metrics)

@@ -15,7 +15,7 @@ import random
 from rank import *
 import os
 logger = logging.getLogger(__name__)
-root_path = 'F:/workspace/py/llm/MoRE-main/data/glue'
+root_path = '../data/glue'
 class AbstractTaskDataset(abc.ABC):
     root_path=root_path
     name = NotImplemented
@@ -133,7 +133,7 @@ class RTETaskDataset(AbstractTaskDataset):
         return self.total_steps
 
 class CWRUTaskDataset(AbstractTaskDataset):
-    root_path = 'F:/workspace/py/llm/MoRE-main/data/cwru'
+    root_path = '../data/cwru'
     name = "cwru"
     label_list = [str(i) for i in range(4)] 
     target_map = {str(i): str(i) for i in range(4)}
@@ -164,7 +164,7 @@ class CWRUTaskDataset(AbstractTaskDataset):
         return dataset
 
 class XJTUSYTaskDataset(AbstractTaskDataset):
-    root_path = 'F:/workspace/py/llm/MoRE-main/data/xjtu-sy'
+    root_path = '../data/xjtu-sy'
     name = "xjtu-sy"
     # Regression task, labels are continuous values 0-1
     # We don't strictly need a label_list for regression in the same way, 
@@ -198,7 +198,7 @@ class XJTUSYTaskDataset(AbstractTaskDataset):
         return dataset
 
 class PSMTaskDataset(AbstractTaskDataset):
-    root_path = 'F:/workspace/py/llm/MoRE-main/data/psm'
+    root_path = '../data/psm'
     name = "psm"
     label_list = ["0", "1"]
     target_map = {'0': '0', '1': '1'}
@@ -375,6 +375,7 @@ class MultiTaskDataLoader(DataLoader):
             except StopIteration:
                 #self.datasets[random_dataset_idx] = self.datasets[random_dataset_idx].shuffle()
                 self.dataset_iters[random_dataset_idx] = iter(self.datasets[random_dataset_idx])
+                set_task_id(random_dataset_idx)
                 samples = [next(self.dataset_iters[random_dataset_idx]) for _ in range(self.batch_size)]
                 collated_sample = self.data_collator(samples)
                 yield collated_sample

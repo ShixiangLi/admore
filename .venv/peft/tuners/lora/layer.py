@@ -205,11 +205,15 @@ class LoraLayer(BaseTunerLayer):
                 self.lora_tr_in_cores[adapter_name].append(core)
                 
             # Output Cores: Shape (R, O_k, R)
-            # Initialize to Zeros (Standard LoRA Best Practice)
-            # This ensures the adapter starts as Identity (0 contribution), preventing initial instability.
+            # Standard LoRA: Init B=0, A=Gaussian. 
+            # TR: We init one core to zero to make the product zero, others to Paper Init.
+            # This allows gradients to flow (unlike setting all to zero).
             for i in range(len(self.tr_out_factors)):
                 shape = (self.tr_rank, self.tr_out_factors[i], self.tr_rank)
-                core = nn.Parameter(torch.zeros(shape))
+                core = nn.Parameter(torch.randn(shape) * sigma)
+                # Zero out the last core to make the entire ring contribution zero initially
+                if i == len(self.tr_out_factors) - 1:
+                    nn.init.zeros_(core)
                 self.lora_tr_out_cores[adapter_name].append(core)
             # ----------------------------------
         
@@ -465,6 +469,14 @@ class Linear(nn.Module, LoraLayer):
         self.cl_loss = 0
         self.init = False
         self.task_map = {}
+        self.expert_usage_stats = {} # {expert_id: count}
+
+    def get_expert_usage(self):
+        """Returns and resets expert usage statistics"""
+        stats = self.expert_usage_stats.copy()
+        self.expert_usage_stats = {}
+        return stats
+
 
     def merge(self, safe_merge: bool = False, adapter_names: Optional[list[str]] = None) -> None:
         """
@@ -633,6 +645,12 @@ class Linear(nn.Module, LoraLayer):
                         expert_logits = self.lora_gate[active_adapter](task_embedding).squeeze(0)
                         approximated_logits = self.straight_through_argmax(expert_logits)
                         expert_ids = torch.argmax(approximated_logits)
+                        
+                        # --- Expert Tracking ---
+                        e_idx = expert_ids.item()
+                        self.expert_usage_stats[e_idx] = self.expert_usage_stats.get(e_idx, 0) + 1
+                        # -----------------------
+
                         if not self.training:
                              self.task_map[current_task_id] = expert_ids
                     else:

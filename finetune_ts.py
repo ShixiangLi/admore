@@ -62,6 +62,31 @@ train_datasets = [dataset_class.get(task).get_dataset(
 eval_datasets = ({task: dataset_class.get(task, seed=1189).get_dataset(
                 split="validation") for task in tasks})
 
+# --- Auto-detect Dimensions ---
+if train_datasets:
+    try:
+        # Check first sample of first dataset
+        sample = train_datasets[0][0] 
+        # Check for 'time_series_input' (used in TaskCollator)
+        if 'time_series_input' in sample:
+            input_data = sample['time_series_input']
+            # Assume shape is (seq_len, feature_dim)
+            if hasattr(input_data, 'shape'):
+                detected_dim = input_data.shape[-1]
+            elif isinstance(input_data, list):
+                # If list of lists
+                detected_dim = len(input_data[0]) 
+            else:
+                detected_dim = data_args.ts_input_dim
+
+            print(f">>> Auto-Config: Verified input dimension from data: {detected_dim}")
+            if detected_dim != data_args.ts_input_dim:
+                print(f">>> WARNING: Overriding provided --ts_input_dim {data_args.ts_input_dim} with detected {detected_dim}")
+                data_args.ts_input_dim = detected_dim
+    except Exception as e:
+        print(f">>> Auto-Config Warning: Could not infer input dimension: {e}")
+# ------------------------------
+
 dataset_sizes = [len(train_dataset) for train_dataset in train_datasets]
 print(train_datasets)
 print({tasks[i]:dataset_sizes[i] for i in range(len(tasks))})
@@ -172,8 +197,12 @@ def compute_metrics(eval_prediction):
     elif current_task_id == 2: # PSM (Anomaly Detection)
         metrics.update(accuracy(pred_str, label_str))
         try:
-             metrics.update({"f1": f1_score(label_str, pred_str, average='binary', pos_label='1')})
-        except:
+            # Sanitize: If pred is not '1', treat as '0' for binary f1 calc logic
+            # This handles '2', '3', 'garbage' without crashing sklearn
+            clean_preds = ['1' if p == '1' else '0' for p in pred_str]
+            metrics.update({"f1": f1_score(label_str, clean_preds, average='binary', pos_label='1')})
+        except Exception as e:
+             print(f"Error computing PSM F1: {e}")
              metrics.update({"f1": 0.0})
 
     # Visualization
@@ -197,7 +226,7 @@ def compute_metrics(eval_prediction):
                             
                     # Only plot if we have data
                     if y_true and y_pred:
-                        cm = confusion_matrix(y_true, y_pred)
+                        cm = confusion_matrix(y_true, y_pred, labels=[0, 1, 2, 3])
                         plt.figure(figsize=(10, 8))
                         sns.heatmap(cm, annot=True, fmt='d', cmap='Blues')
                         plt.title(f'Confusion Matrix (Task {current_task_id})')

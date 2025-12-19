@@ -80,6 +80,19 @@ def test_tr_linear():
     # So grad_norm_out should be > 0.
     assert grad_norm_out > 0 or grad_norm_in > 0, "Gradients should flow (at least to one ring)"
     
+    # Verify Expert Usage Tracking
+    if hasattr(lora_layer, "get_expert_usage"):
+        usage = lora_layer.get_expert_usage()
+        print(f"Expert Usage: {usage}")
+        # One forward pass implies 1 call. 
+        # But we did forward pass once.
+        # Since we are in training mode in the test?
+        # Default Layer init has training=True.
+        assert len(usage) > 0, "Expert usage should be tracked"
+        print("Expert Tracking Verified!")
+    else:
+        print("WARNING: get_expert_usage not found (did patching fail?)")
+
     print("Test Valid!")
 
 if __name__ == "__main__":

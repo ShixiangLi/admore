@@ -16,18 +16,18 @@ python ../finetune_ts.py \
     --lora_alpha 32 \
     --num_lora_experts 8 \
     --use_tr True \
-    --tr_rank 3 \
-    --tr_num_cores 3 \
+    --tr_rank 4 \
+    --tr_num_cores 4 \
     --target_modules q k v o wi wo \
     --output_dir ${output_model} \
     --eval_strategy steps \
-    --eval_steps 2000 \
+    --eval_steps 100 \
     --save_steps 4000 \
     --save_total_limit 10000 \
     --epochs 5 \
     --num_train_epochs 10 \
     --per_device_train_batch_size 32 \
-    --per_device_eval_batch_size 256 \
+    --per_device_eval_batch_size 64 \
     --gradient_accumulation_steps 1 \
     --learning_rate 3e-4 \
     --weight_decay 0.01 \
@@ -35,7 +35,7 @@ python ../finetune_ts.py \
     --logging_dir ${output_model}/logs \
     --logging_steps 100 \
     --load_best_model_at_end True \
-    --dataloader_num_workers 12 \
+    --dataloader_num_workers 0 \
     --seed 2023 \
     --save_safetensors False \
     --ts_input_dim 28 \
