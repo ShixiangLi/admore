@@ -21,6 +21,7 @@ python ../finetune_ts.py ^
     --use_lora True ^
     --lora_rank 8 ^
     --lora_alpha 32 ^
+    --use_rank True ^
     --num_lora_experts 8 ^
     --use_tr True ^
     --tr_rank 4 ^
@@ -32,7 +33,7 @@ python ../finetune_ts.py ^
     --save_steps 4000 ^
     --save_total_limit 10000 ^
     --epochs 5 ^
-    --num_train_epochs 10 ^
+    --num_train_epochs 6 ^
     --per_device_train_batch_size 32 ^
     --per_device_eval_batch_size 128 ^
     --gradient_accumulation_steps 1 ^

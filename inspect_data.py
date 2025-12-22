@@ -27,7 +27,7 @@ def inspect_dataset(name, path):
                 log(f"File: {f} NOT FOUND")
         log("\n")
 
-base_path = r'../data'
+base_path = r'F:/workspace/py/llm/MoRE-main/data'
 inspect_dataset('CWRU', os.path.join(base_path, 'cwru'))
 inspect_dataset('XJTU-SY', os.path.join(base_path, 'xjtu-sy'))
 inspect_dataset('PSM', os.path.join(base_path, 'psm'))

@@ -182,7 +182,7 @@ class LoraLayer(BaseTunerLayer):
             torch.nn.Linear(self.in_features, self.num_experts), # 使用配置的数量
             torch.nn.Softmax(dim=1)
         )
-        self.lora_task_embedding[adapter_name] = nn.Embedding(num_embeddings=self.num_experts, embedding_dim=self.in_features)
+        self.lora_task_embedding[adapter_name] = nn.Embedding(num_embeddings=self.num_tasks, embedding_dim=self.in_features)
         
         if self.use_tr:
             self.lora_tr_in_cores[adapter_name] = nn.ParameterList()
@@ -443,11 +443,13 @@ class Linear(nn.Module, LoraLayer):
         LoraLayer.__init__(self, base_layer, **kwargs)
         self.fan_in_fan_out = fan_in_fan_out
         self.num_experts = kwargs.get("num_lora_experts", 8)
+        self.num_tasks = kwargs.get("num_tasks", self.num_experts) # fallback to num_experts
         
         # --- Tensor Ring Params ---
         self.use_tr = kwargs.get("use_tr", False)
         self.tr_rank = kwargs.get("tr_rank", 8)
         self.tr_num_cores = kwargs.get("tr_num_cores", 3)
+        self.use_rank = kwargs.get("use_rank", True)
         self.lora_tr_in_cores = nn.ParameterDict({})
         self.lora_tr_out_cores = nn.ParameterDict({})
         # --------------------------
@@ -456,15 +458,34 @@ class Linear(nn.Module, LoraLayer):
         self.lora_task_embedding = nn.ParameterDict({})
         #self.lora_s_gate = nn.ParameterDict({})
         self._active_adapter = adapter_name
+        
+        # --- Mod: Handle Multi-Expert Inflation if use_rank=False ---
+        init_r = r
+        if not self.use_rank:
+            init_r = r * self.num_experts
+            if self.use_tr:
+                self.tr_rank = self.tr_rank * self.num_experts
+        # -----------------------------------------------------------
+
         self.update_layer(
             adapter_name,
-            r,
+            init_r,
             lora_alpha=lora_alpha,
             lora_dropout=lora_dropout,
             init_lora_weights=init_lora_weights,
             use_rslora=use_rslora,
             use_dora=use_dora,
         )
+        
+        # --- Mod: Correct Scaling if use_rank=False ---
+        if not self.use_rank:
+            # Revert scaling to be based on original rank 'r', not inflated 'init_r'
+            if use_rslora:
+                self.scaling[adapter_name] = lora_alpha / math.sqrt(r)
+            else:
+                self.scaling[adapter_name] = lora_alpha / r
+        # ----------------------------------------------
+
         self.is_target_conv_1d_layer = is_target_conv_1d_layer
         self.cl_loss = 0
         self.init = False
@@ -657,19 +678,35 @@ class Linear(nn.Module, LoraLayer):
                         expert_ids = self.task_map[get_task_id()]
 
                     # 2. Dynamic Slicing of Cores for Rank Selection
+                    # 2. Dynamic Slicing of Cores for Rank Selection
                     e_id = expert_ids if isinstance(expert_ids, int) else expert_ids.item()
-                    active_rank = e_id + 1
-                    max_rank = self.tr_rank
-                    if active_rank > max_rank:
-                        active_rank = max_rank
-                        
-                    # 3. Contract Input Cores -> W_in (I, active_rank^2)
                     in_cores = self.lora_tr_in_cores[active_adapter]
                     out_cores = self.lora_tr_out_cores[active_adapter]
                     
-                    # Apply Rank Slicing
-                    sliced_in = [c[:active_rank, :, :active_rank] for c in in_cores]
-                    sliced_out = [c[:active_rank, :, :active_rank] for c in out_cores]
+                    if not self.use_rank:
+                        # --- Multi-Expert (Disjoint Slicing) ---
+                        # In this mode, we inflated the rank by num_experts during init.
+                        # self.tr_rank holds the TOTAL inflated rank.
+                        # We need to slice a distinct block for each expert.
+                        base_tr_rank = self.tr_rank // self.num_experts
+                        active_rank = base_tr_rank
+                        
+                        start_rank = e_id * base_tr_rank
+                        end_rank = (e_id + 1) * base_tr_rank
+                        
+                        sliced_in = [c[start_rank:end_rank, :, start_rank:end_rank] for c in in_cores]
+                        sliced_out = [c[start_rank:end_rank, :, start_rank:end_rank] for c in out_cores]
+                        # ---------------------------------------
+                    else:
+                        # --- Dynamic Rank (Nested Slicing) ---
+                        active_rank = e_id + 1
+                        max_rank = self.tr_rank
+                        if active_rank > max_rank:
+                            active_rank = max_rank
+                        
+                        sliced_in = [c[:active_rank, :, :active_rank] for c in in_cores]
+                        sliced_out = [c[:active_rank, :, :active_rank] for c in out_cores]
+                        # -------------------------------------
                         
                     # Contract Input Ring: Result (I, R_start, R_end)
                     T_in = sliced_in[0].permute(1, 0, 2) # (I0, R, R)
@@ -764,15 +801,28 @@ class Linear(nn.Module, LoraLayer):
                 # 这里假设 expert_ids 是 scalar tensor
                 e_id = expert_ids if isinstance(expert_ids, int) else expert_ids.item()
                 
-                lora_A_weight = self.lora_A[active_adapter].weight[:e_id+1, :]
-                lora_B_weight = self.lora_B[active_adapter].weight[:, :e_id+1]
+                if not self.use_rank:
+                    # --- Multi-Expert (Disjoint Slicing) ---
+                    # self.r[active_adapter] is the TOTAL inflated rank
+                    base_r = self.r[active_adapter] // self.num_experts
+                    start_r = e_id * base_r
+                    end_r = (e_id + 1) * base_r
+                    
+                    lora_A_weight = self.lora_A[active_adapter].weight[start_r:end_r, :]
+                    lora_B_weight = self.lora_B[active_adapter].weight[:, start_r:end_r]
+                    # ---------------------------------------
+                else:
+                    # --- Dynamic Rank (Nested Slicing) ---
+                    lora_A_weight = self.lora_A[active_adapter].weight[:e_id+1, :]
+                    lora_B_weight = self.lora_B[active_adapter].weight[:, :e_id+1]
                 
-                # 4. 应用 Scaling Factors
-                scaling_factors_A = scaling_factors[:lora_A_weight.size(0)].unsqueeze(1)
-                scaling_factors_B = scaling_factors[:lora_B_weight.size(1)].unsqueeze(0)
-                
-                lora_A_weight = lora_A_weight * scaling_factors_A.to(lora_A_weight.device)
-                lora_B_weight = lora_B_weight * scaling_factors_B.to(lora_B_weight.device)
+                    # 4. 应用 Scaling Factors (ONLY for Dynamic Rank)
+                    scaling_factors_A = scaling_factors[:lora_A_weight.size(0)].unsqueeze(1)
+                    scaling_factors_B = scaling_factors[:lora_B_weight.size(1)].unsqueeze(0)
+                    
+                    lora_A_weight = lora_A_weight * scaling_factors_A.to(lora_A_weight.device)
+                    lora_B_weight = lora_B_weight * scaling_factors_B.to(lora_B_weight.device)
+                    # --------------------------------------
 
                 # 5. 计算输出
                 x = x.to(lora_A_weight.dtype)

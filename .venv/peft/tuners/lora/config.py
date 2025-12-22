@@ -271,11 +271,7 @@ class LoraConfig(PeftConfig):
 
     num_lora_experts: int = field(
         default=8,
-        metadata={
-            "help": "Number of rank-based experts in the multi-rank expert LoRA. "
-                    "Expert k uses the first (k+1) columns/rows of LoRA matrices. "
-                    "Set to 1 to disable expert routing (equivalent to standard LoRA)."
-        },
+        metadata={"help": "Number of LoRA experts"}
     )
 
     use_tr: bool = field(
@@ -290,6 +286,11 @@ class LoraConfig(PeftConfig):
         default=3,
         metadata={"help": "Number of Tensor Ring cores"}
     )
+    use_rank: bool = field(
+        default=True,
+        metadata={"help": "If True, use dynamic rank (nested slicing). If False, use multi-expert (disjoint parameters)."}
+    )
+    num_tasks: int = field(default=8, metadata={"help": "Number of tasks (datasets) for task embedding."})
 
     def __post_init__(self):
         self.peft_type = PeftType.LORA

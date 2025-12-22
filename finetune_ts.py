@@ -42,6 +42,7 @@ class MyArguments:
     use_tr: bool = field(default=False, metadata={"help": "Whether to use Tensor Ring LoRA"})
     tr_rank: int = field(default=8, metadata={"help": "Tensor Ring bond dimension rank"})
     tr_num_cores: int = field(default=3, metadata={"help": "Number of Tensor Ring cores"})
+    use_rank: bool = field(default=True, metadata={"help": "If True, use dynamic rank (nested slicing). If False, use multi-expert (disjoint parameters)."})
 
 parser = HfArgumentParser((TrainingArguments, MyArguments))
 training_args, data_args = parser.parse_args_into_dataclasses()
@@ -100,16 +101,23 @@ tokenizer = T5Tokenizer.from_pretrained(data_args.model_name_or_path)
 # Use T5ForTimeSeries
 model = T5ForTimeSeries.from_pretrained(data_args.model_name_or_path, ts_input_dim=data_args.ts_input_dim)
 
+# --- Explicitly Initialize Projection Layer to avoid uninitialized memory garbage ---
+torch.nn.init.xavier_uniform_(model.ts_projection.weight)
+if model.ts_projection.bias is not None:
+    torch.nn.init.zeros_(model.ts_projection.bias)
+# ----------------------------------------------------------------------------------
+
 if data_args.use_lora:
     lora_config = LoraConfig(
         r=data_args.lora_rank,
         lora_alpha=data_args.lora_alpha,
         target_modules=data_args.target_modules,
         num_lora_experts=data_args.num_lora_experts,
-
+        num_tasks=len(data_args.tasks),
         use_tr=data_args.use_tr,
         tr_rank=data_args.tr_rank,
         tr_num_cores=data_args.tr_num_cores,
+        use_rank=data_args.use_rank,
         # 即论文图中右边两个模块输出的dropout
         lora_dropout=0.1,
         bias="none",

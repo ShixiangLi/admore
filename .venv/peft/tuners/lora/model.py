@@ -195,6 +195,12 @@ class LoraModel(BaseTuner):
             "use_dora": lora_config.use_dora,
             "loaded_in_8bit": getattr(self.model, "is_loaded_in_8bit", False),
             "loaded_in_4bit": getattr(self.model, "is_loaded_in_4bit", False),
+            "num_lora_experts": lora_config.num_lora_experts,
+            "num_tasks": lora_config.num_tasks,
+            "use_tr": lora_config.use_tr,
+            "tr_rank": lora_config.tr_rank,
+            "tr_num_cores": lora_config.tr_num_cores,
+            "use_rank": lora_config.use_rank,
         }
 
         quant_methods = ["gptq", "aqlm", "awq"]
